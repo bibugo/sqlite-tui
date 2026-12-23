@@ -48,3 +48,54 @@ jobs:
             lazysqlite-macos-arm64.tar.gz.sha256
             lazysqlite-macos-x86_64.tar.gz
             lazysqlite-macos-x86_64.tar.gz.sha256
+
+      - name: Update Homebrew Formula
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ARM64_SHA=$(awk '{print $1}' lazysqlite-macos-arm64.tar.gz.sha256)
+          X86_64_SHA=$(awk '{print $1}' lazysqlite-macos-x86_64.tar.gz.sha256)
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/bibugo/homebrew-tap.git" tap-repo
+          mkdir -p tap-repo/Formula
+
+          python3 -c '
+          import os
+          v = os.environ["VERSION"]
+          arm = os.environ["ARM64_SHA"]
+          x64 = os.environ["X86_64_SHA"]
+          rb = f"""class Lazysqlite < Formula
+            desc "Lightweight, fast, read-only terminal SQLite browser built with Rust"
+            homepage "https://github.com/bibugo/sqlite-tui"
+            version "{v}"
+            license "MIT"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/bibugo/sqlite-tui/releases/download/v{v}/lazysqlite-macos-arm64.tar.gz"
+                sha256 "{arm}"
+              else
+                url "https://github.com/bibugo/sqlite-tui/releases/download/v{v}/lazysqlite-macos-x86_64.tar.gz"
+                sha256 "{x64}"
+              end
+            end
+
+            def install
+              bin.install "lazysqlite"
+            end
+
+            test do
+              assert_match "lazysqlite", shell_output("#{bin}/lazysqlite --version")
+            end
+          end
+          """
+          open("tap-repo/Formula/lazysqlite.rb", "w").write(rb)
+          ' VERSION="$VERSION" ARM64_SHA="$ARM64_SHA" X86_64_SHA="$X86_64_SHA"
+
+          cd tap-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/lazysqlite.rb
+          git commit -m "lazysqlite ${VERSION}"
+          git push

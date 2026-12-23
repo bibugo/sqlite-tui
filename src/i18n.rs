@@ -50,6 +50,7 @@ pub struct Texts {
     pub page_prefix: &'static str,
     pub page_suffix: &'static str,
     pub col_label: &'static str,
+    pub hidden_cols_prefix: &'static str,
 
     // 底部输入框与状态栏
     pub prompt_filter: &'static str,
@@ -102,6 +103,7 @@ pub const ZH: Texts = Texts {
     page_prefix: "第",
     page_suffix: "页",
     col_label: "列",
+    hidden_cols_prefix: "−",
 
     prompt_filter: " 过滤条件 WHERE (Tab 补全字段, ←/→ 移光标, 留空回车清除, Esc 取消) ",
     prompt_sql: " 自定义 SQL (Tab 补全字段, ←/→ 移光标, 回车执行, Esc 取消) ",
@@ -149,6 +151,7 @@ pub const EN: Texts = Texts {
     page_prefix: "Page",
     page_suffix: "",
     col_label: "Col",
+    hidden_cols_prefix: "−",
 
     prompt_filter: " Filter WHERE (Tab: col, ←/→: cursor, empty+Enter: clear, Esc: cancel) ",
     prompt_sql: " Custom SQL (Tab: col, ←/→: cursor, Enter: run, Esc: cancel) ",

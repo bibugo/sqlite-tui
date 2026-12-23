@@ -1,57 +1,92 @@
 mod app;
-mod cli;
 mod i18n;
 mod sqlite;
 mod theme;
 mod ui;
 
 use clap::Parser;
-use cli::Args;
 use i18n::Lang;
 use sqlite::Database;
+use std::path::PathBuf;
 use std::process;
+
+/// lazysqlite - 轻量级只读终端 SQLite 数据库浏览器
+#[derive(Parser, Debug)]
+#[command(name = "lazysqlite", version, about)]
+struct Args {
+    /// SQLite 数据库文件路径（直接传入位置参数）
+    #[arg(value_name = "DB_PATH")]
+    db_path: Option<PathBuf>,
+
+    /// 使用 -f / --file 指定 SQLite 数据库文件路径
+    #[arg(short = 'f', long = "file", value_name = "PATH")]
+    file: Option<PathBuf>,
+
+    /// 固定每页显示的行数（不指定则随终端窗口高度动态计算）
+    #[arg(short = 'l', long = "limit")]
+    limit: Option<usize>,
+
+    /// 指定默认打开的表名（不指定则默认打开第一张表）
+    #[arg(short = 't', long = "table")]
+    table: Option<String>,
+
+    /// 界面语言（zh 或 en，默认自动跟随系统 LANG 环境变量）
+    #[arg(long = "lang", value_name = "LANG")]
+    lang: Option<String>,
+}
+
+impl Args {
+    fn resolve_db_path(&self) -> Option<&PathBuf> {
+        self.file.as_ref().or(self.db_path.as_ref())
+    }
+}
 
 fn main() {
     let args = Args::parse();
-    let db_path = args.db_path();
 
-    // 1. 以只读模式打开数据库，拦截底层报错并给出友好提示
-    let db = match Database::open_readonly(&db_path) {
-        Ok(d) => d,
+    // 1. 解析数据库文件路径
+    let Some(db_path) = args.resolve_db_path() else {
+        eprintln!("错误: 请提供 SQLite 数据库文件路径。示例: lazysqlite app.db");
+        process::exit(1);
+    };
+
+    if !db_path.exists() {
+        eprintln!("错误: 数据库文件不存在 -> {}", db_path.display());
+        process::exit(1);
+    }
+
+    // 2. 以只读模式打开数据库并获取所有表名
+    let db = match Database::open_readonly(db_path) {
+        Ok(db) => db,
         Err(e) => {
-            if !db_path.exists() {
-                eprintln!("错误: 找不到数据库文件 '{}'", db_path.display());
-            } else {
-                eprintln!("错误: 无法打开数据库 '{}' ({})", db_path.display(), e);
-            }
+            eprintln!("错误: 无法打开数据库 ({}): {}", db_path.display(), e);
             process::exit(1);
         }
     };
 
-    // 2. 查询所有用户表名
     let tables = match db.get_table_names() {
         Ok(t) => t,
         Err(e) => {
-            eprintln!(
-                "错误: 无法读取数据库表结构，请确认 '{}' 是有效的 SQLite3 文件 ({})",
-                db_path.display(),
-                e
-            );
+            eprintln!("错误: 读取数据表列表失败: {}", e);
             process::exit(1);
         }
     };
 
     if tables.is_empty() {
-        eprintln!("提示: 数据库 '{}' 中没有任何用户表。", db_path.display());
-        return;
+        eprintln!("提示: 该数据库中没有任何用户数据表。");
+        process::exit(0);
     }
 
-    // 3. 定位默认选中的表索引
+    // 3. 定位启动时默认选中的表索引
     let initial_index = match &args.table {
-        Some(t) => match tables.iter().position(|name| name == t) {
+        Some(target) => match tables.iter().position(|t| t == target) {
             Some(idx) => idx,
             None => {
-                eprintln!("错误: 表 '{}' 不存在。可用表: {:?}", t, tables);
+                eprintln!(
+                    "错误: 找不到指定的数据表 \"{}\"。可用表: {}",
+                    target,
+                    tables.join(", ")
+                );
                 process::exit(1);
             }
         },

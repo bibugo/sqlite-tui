@@ -16,6 +16,7 @@ use ratatui::{
     Frame, Terminal,
 };
 use std::io::{self, Stdout};
+use std::time::Duration;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn run(
@@ -48,10 +49,12 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) ->
     while !app.should_quit {
         terminal.draw(|frame| render_ui(frame, app))?;
 
-        match event::read()? {
-            Event::Resize(_, new_height) => app.on_resize(new_height),
-            Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
-            _ => {}
+        if event::poll(Duration::from_millis(100))? {
+            match event::read()? {
+                Event::Resize(_, new_height) => app.on_resize(new_height),
+                Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -104,6 +107,7 @@ fn build_cursor_line(text: &str, cursor_pos: usize, is_pristine: bool) -> Line<'
 // ==================== 主界面布局与三大区块渲染 ====================
 
 fn render_ui(frame: &mut Frame, app: &mut App) {
+    app.clear_expired_status();
     let bottom_height = if app.input_mode != InputMode::Normal { 3 } else { 1 };
     let vertical_chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -333,8 +337,9 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         Row::new(cells).height(1)
     });
 
-    // 4. 构建面板边框与左右双标题（有隐藏列时分母仍显示全表真实总列数）
+    // 4. 构建面板边框与左右双标题（有隐藏列时分母仍显示全表真实总列数，并附加黄色隐藏计数提示）
     let all_cols_count = app.current_data.columns.len();
+    let hidden_count = all_cols_count.saturating_sub(total_cols);
     let current_real_col = active_cols
         .get(app.selected_col)
         .map(|(raw_idx, _)| raw_idx + 1)
@@ -342,16 +347,15 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let t = app.t();
     let mode_tag = if app.compact_mode { t.compact_tag } else { "" };
-    let left_title = if app.custom_sql_active {
+    let left_base = if app.custom_sql_active {
         format!(
-            " {} {} {} | {} {}/{}{} ",
+            " {} {} {} | {} {}/{}",
             t.custom_sql_tag,
             app.current_data.total_rows,
             t.rows_unit,
             t.col_label,
             current_real_col,
             all_cols_count,
-            mode_tag
         )
     } else {
         let page_str = if t.page_suffix.is_empty() {
@@ -360,7 +364,7 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             format!("{} {}/{} {}", t.page_prefix, app.page + 1, app.total_pages(), t.page_suffix)
         };
         format!(
-            " {} | {} {} {} | {} | {} {}/{}{} ",
+            " {} | {} {} {} | {} | {} {}/{}",
             selected_table_name,
             t.total_rows_label,
             app.current_data.total_rows,
@@ -369,9 +373,20 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             t.col_label,
             current_real_col,
             all_cols_count,
-            mode_tag
         )
     };
+
+    let mut left_spans = vec![Span::raw(left_base)];
+    if hidden_count > 0 {
+        left_spans.push(Span::styled(
+            format!(" ({}{})", t.hidden_cols_prefix, hidden_count),
+            Style::default()
+                .fg(THEME.title_accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    left_spans.push(Span::raw(format!("{} ", mode_tag)));
+    let left_title = Line::from(left_spans);
 
     let has_order = app.sort_state.is_some();
     let has_where = !app.active_filter.is_empty();
@@ -408,7 +423,7 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
     let right_title = Line::from(vec![
         Span::styled(" (o) ORDER", order_style),
         Span::styled(" | ", Style::default().fg(THEME.title_muted)),
-        Span::styled("(f) WHERE: ", where_label_style),
+        Span::styled("(f/F) WHERE: ", where_label_style),
         Span::styled(format!("{} ", filter_display), where_val_style),
     ])
     .alignment(Alignment::Right);

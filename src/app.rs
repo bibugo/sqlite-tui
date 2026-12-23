@@ -1,6 +1,7 @@
 use crate::i18n::{Lang, Texts};
 use crate::sqlite::{quote_ident, Database, TableData, TableSchema};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::time::{Duration, Instant};
 use ratatui::widgets::{ListState, TableState};
 use std::collections::HashSet;
 
@@ -61,6 +62,7 @@ pub struct App {
     pub tab_comp_last_len: usize,
     pub lang: Lang,
     pub status_message: Option<String>,
+    pub status_expires_at: Option<Instant>,
     pub status_is_error: bool,
     pub should_quit: bool,
 }
@@ -134,6 +136,7 @@ impl App {
             tab_comp_last_len: 0,
             lang,
             status_message: None,
+            status_expires_at: None,
             status_is_error: false,
             should_quit: false,
         })
@@ -146,6 +149,22 @@ impl App {
     fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
         self.status_message = Some(msg.into());
         self.status_is_error = is_error;
+        // 普通提示 2.5 秒后自动消失，错误提示保留 5 秒方便看清报错原因
+        let ttl = if is_error {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(2500)
+        };
+        self.status_expires_at = Some(Instant::now() + ttl);
+    }
+
+    pub fn clear_expired_status(&mut self) {
+        if let Some(expires_at) = self.status_expires_at {
+            if Instant::now() >= expires_at {
+                self.status_message = None;
+                self.status_expires_at = None;
+            }
+        }
     }
 
     // ==================== 输入框与光标编辑 ====================
@@ -650,6 +669,7 @@ impl App {
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         self.status_message = None;
+        self.status_expires_at = None;
 
         // 1. 底部输入框模式
         if self.input_mode != InputMode::Normal {

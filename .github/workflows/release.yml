@@ -60,12 +60,13 @@ jobs:
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/bibugo/homebrew-tap.git" tap-repo
           mkdir -p tap-repo/Formula
 
-          python3 -c '
-          import os
+          VERSION="$VERSION" ARM64_SHA="$ARM64_SHA" X86_64_SHA="$X86_64_SHA" python3 -c '
+          import os, textwrap
           v = os.environ["VERSION"]
           arm = os.environ["ARM64_SHA"]
           x64 = os.environ["X86_64_SHA"]
-          rb = f"""class Lazysqlite < Formula
+          rb = textwrap.dedent(f"""\
+          class Lazysqlite < Formula
             desc "Lightweight, fast, read-only terminal SQLite browser built with Rust"
             homepage "https://github.com/bibugo/sqlite-tui"
             version "{v}"
@@ -86,12 +87,12 @@ jobs:
             end
 
             test do
-              assert_match "lazysqlite", shell_output("#{bin}/lazysqlite --version")
+              assert_match "lazysqlite", shell_output("#{{bin}}/lazysqlite --version")
             end
           end
-          """
+          """)
           open("tap-repo/Formula/lazysqlite.rb", "w").write(rb)
-          ' VERSION="$VERSION" ARM64_SHA="$ARM64_SHA" X86_64_SHA="$X86_64_SHA"
+          '
 
           cd tap-repo
           git config user.name "github-actions[bot]"

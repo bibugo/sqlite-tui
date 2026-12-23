@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -40,13 +40,14 @@ jobs:
           shasum -a 256 lazysqlite-macos-x86_64.tar.gz > lazysqlite-macos-x86_64.tar.gz.sha256
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            lazysqlite-macos-arm64.tar.gz
-            lazysqlite-macos-arm64.tar.gz.sha256
-            lazysqlite-macos-x86_64.tar.gz
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            lazysqlite-macos-arm64.tar.gz \
+            lazysqlite-macos-arm64.tar.gz.sha256 \
+            lazysqlite-macos-x86_64.tar.gz \
             lazysqlite-macos-x86_64.tar.gz.sha256
 
       - name: Update Homebrew Formula

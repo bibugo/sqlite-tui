@@ -1,6 +1,6 @@
 use crate::i18n::{Lang, Texts};
 use crate::sqlite::{quote_ident, Database, TableData, TableSchema};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use std::time::{Duration, Instant};
 use ratatui::widgets::{ListState, TableState};
 use std::collections::HashSet;

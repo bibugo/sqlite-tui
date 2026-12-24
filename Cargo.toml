@@ -8,7 +8,7 @@ keywords = ["sqlite", "tui", "database", "cli", "ratatui"]
 categories = ["command-line-utilities", "database"]
 
 [[bin]]
-name = "lazysqlite"
+name = "lzsql"
 path = "src/main.rs"
 
 [dependencies]

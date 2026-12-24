@@ -35,8 +35,8 @@ Download the `arm64` or `x86_64` archive from [Releases](https://github.com/bibu
 
 ```bash
 tar -xzvf lazysqlite-macos-arm64.tar.gz
-chmod +x lazysqlite
-mv lazysqlite ~/.local/bin/
+chmod +x lzsql
+mv lzsql ~/.local/bin/
 ```
 
 #### Build from Source
@@ -48,8 +48,8 @@ cargo install --git https://github.com/bibugo/sqlite-tui
 ### Usage
 
 ```bash
-lazysqlite path/to/database.db
-lazysqlite -f database.db -t users -l 50 --lang en
+lzsql path/to/database.db
+lzsql -f database.db -t users -l 50 --lang en
 ```
 
 - `<DB_PATH>` / `-f, --file <PATH>`: SQLite database file path.
@@ -96,8 +96,8 @@ brew install lazysqlite
 
 ```bash
 tar -xzvf lazysqlite-macos-arm64.tar.gz
-chmod +x lazysqlite
-mv lazysqlite ~/.local/bin/
+chmod +x lzsql
+mv lzsql ~/.local/bin/
 ```
 
 #### 从源码编译安装
@@ -109,8 +109,8 @@ cargo install --git https://github.com/bibugo/sqlite-tui
 ### 使用方法
 
 ```bash
-lazysqlite path/to/database.db
-lazysqlite -f database.db -t users -l 50 --lang zh
+lzsql path/to/database.db
+lzsql -f database.db -t users -l 50 --lang zh
 ```
 
 - `<DB_PATH>` / `-f, --file <PATH>`：SQLite 数据库文件路径。

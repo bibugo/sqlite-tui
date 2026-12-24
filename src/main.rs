@@ -10,9 +10,9 @@ use sqlite::Database;
 use std::path::PathBuf;
 use std::process;
 
-/// lazysqlite - 轻量级只读终端 SQLite 数据库浏览器
+/// lzsql - 轻量级只读终端 SQLite 数据库浏览器
 #[derive(Parser, Debug)]
-#[command(name = "lazysqlite", version, about)]
+#[command(name = "lzsql", version, about)]
 struct Args {
     /// SQLite 数据库文件路径（直接传入位置参数）
     #[arg(value_name = "DB_PATH")]
@@ -46,7 +46,7 @@ fn main() {
 
     // 1. 解析数据库文件路径
     let Some(db_path) = args.resolve_db_path() else {
-        eprintln!("错误: 请提供 SQLite 数据库文件路径。示例: lazysqlite app.db");
+        eprintln!("错误: 请提供 SQLite 数据库文件路径。示例: lzsql app.db");
         process::exit(1);
     };
 

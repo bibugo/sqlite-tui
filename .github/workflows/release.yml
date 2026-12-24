@@ -30,8 +30,8 @@ jobs:
           cargo build --release --target x86_64-apple-darwin
 
           mkdir -p dist-arm64 dist-x64
-          cp target/aarch64-apple-darwin/release/lazysqlite LICENSE dist-arm64/
-          cp target/x86_64-apple-darwin/release/lazysqlite LICENSE dist-x64/
+          cp target/aarch64-apple-darwin/release/lzsql LICENSE dist-arm64/
+          cp target/x86_64-apple-darwin/release/lzsql LICENSE dist-x64/
 
           tar -czvf lazysqlite-macos-arm64.tar.gz -C dist-arm64 .
           tar -czvf lazysqlite-macos-x86_64.tar.gz -C dist-x64 .
@@ -84,11 +84,11 @@ jobs:
             end
 
             def install
-              bin.install "lazysqlite"
+              bin.install "lzsql"
             end
 
             test do
-              assert_match "lazysqlite", shell_output("#{{bin}}/lazysqlite --version")
+              assert_match "lzsql", shell_output("#{{bin}}/lzsql --version")
             end
           end
           """)

@@ -37,13 +37,32 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   fi
 done
 
-# 4. 检查 Git 工作区是否干净（无未提交修改）
+# 读取当前版本号
+VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+TAG="v${VERSION}"
+
+# 4. 检查 Cargo.toml 与 Cargo.lock 版本号是否一致（不一致则自动运行 cargo check 同步）
+LOCK_VER=$(python3 -c '
+import tomllib
+data = tomllib.load(open("Cargo.lock", "rb"))
+pkg = next((p for p in data.get("package", []) if p.get("name") == "sqlite-tui"), {})
+print(pkg.get("version", ""))
+')
+
+if [[ "${VERSION}" != "${LOCK_VER}" ]]; then
+  echo "提示: Cargo.toml (${VERSION}) 与 Cargo.lock (${LOCK_VER}) 版本不一致，正在自动运行 cargo check 同步..."
+  cargo check --quiet
+  echo "已同步更新 Cargo.lock，请先将 Cargo.toml 与 Cargo.lock 一并提交并推送后再运行发布脚本。"
+  exit 1
+fi
+
+# 5. 检查 Git 工作区是否干净（无未提交修改）
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "错误: 当前 Git 工作区存在未提交的修改，请先 git commit 并 git push 后再发布。"
   exit 1
 fi
 
-# 5. 检查本地提交是否已全部推送到远程跟踪分支
+# 6. 检查本地提交是否已全部推送到远程跟踪分支
 UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null || true)
 if [[ -z "${UPSTREAM}" ]]; then
   echo "错误: 当前分支未关联远程分支，请先执行 git push -u origin <branch>。"
@@ -56,11 +75,7 @@ if [[ "${UNPUSHED_COUNT}" -gt 0 ]]; then
   exit 1
 fi
 
-# 自动从 Cargo.toml 读取当前版本号（例如 0.1.2）
-VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-TAG="v${VERSION}"
-
-# 6. 检查本地或远程是否已存在同名标签（输入 yes 允许覆盖，默认回车退出）
+# 7. 检查本地或远程是否已存在同名标签（输入 yes 允许覆盖，默认回车退出）
 LOCAL_TAG_EXISTS=false
 REMOTE_TAG_EXISTS=false
 if git rev-parse "${TAG}" >/dev/null 2>&1; then

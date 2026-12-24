@@ -18,6 +18,7 @@ pub struct Theme {
     pub header_sel_bg: Color,
     pub header_sel_fg: Color,
     pub col_sel_fg: Color,
+    pub cell_sel_fg: Color, // 选中行与选中列交叉的活动单元格前景色
 
     // 右上角标题
     pub title_muted: Color,
@@ -58,6 +59,7 @@ pub const THEME: Theme = Theme {
     header_sel_bg: Color::Yellow,
     header_sel_fg: Color::Black,
     col_sel_fg: Color::Yellow,
+    cell_sel_fg: Color::Green,
 
     title_muted: Color::DarkGray,
     title_active: Color::White,

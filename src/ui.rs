@@ -322,13 +322,25 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
     });
     let header = Row::new(header_cells).height(1).bottom_margin(1);
 
-    // 3. 渲染数据行
-    let rows = app.current_data.rows.iter().map(|row_data| {
+    // 3. 渲染数据行（突出显示当前选中行与选中列交叉的活动单元格）
+    let selected_row_idx = app.data_table_state.selected();
+    let rows = app.current_data.rows.iter().enumerate().map(|(row_idx, row_data)| {
+        let is_selected_row = app.focus == Focus::Data && selected_row_idx == Some(row_idx);
         let cells = visible_cols.iter().enumerate().map(|(idx, (raw_idx, _))| {
             let actual_col_idx = app.col_offset + idx;
+            let is_selected_col = app.focus == Focus::Data && actual_col_idx == app.selected_col;
             let val = row_data.get(*raw_idx).map(String::as_str).unwrap_or("");
             let single_line = val.replace('\n', "↵");
-            if app.focus == Focus::Data && actual_col_idx == app.selected_col {
+
+            if is_selected_row && is_selected_col {
+                Cell::from(single_line).style(
+                    Style::default()
+                        .fg(THEME.cell_sel_fg)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else if is_selected_row {
+                Cell::from(single_line).style(Style::default().fg(THEME.row_sel_fg))
+            } else if is_selected_col {
                 Cell::from(single_line).style(Style::default().fg(THEME.col_sel_fg))
             } else {
                 Cell::from(single_line)
@@ -443,7 +455,6 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         .row_highlight_style(
             Style::default()
                 .bg(THEME.row_sel_bg)
-                .fg(THEME.row_sel_fg)
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("▸ ");

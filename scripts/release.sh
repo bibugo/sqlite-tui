@@ -125,7 +125,7 @@ echo "准备发布版本: ${TAG}"
 echo "arm64  SHA256: ${ARM64_SHA}"
 echo "x86_64 SHA256: ${X86_64_SHA}"
 echo "------------------------------------------------------------"
-WORKFLOW_STATE=$(gh workflow view release.yml --repo "bibugo/sqlite-tui" --json state --jq .state 2>/dev/null || echo "")
+WORKFLOW_STATE=$(gh api repos/bibugo/sqlite-tui/actions/workflows/release.yml --jq .state 2>/dev/null || echo "")
 if [[ "${WORKFLOW_STATE}" == "active" ]]; then
   echo "⚠️  提醒：检测到云端 GitHub Actions (release.yml) 仍处于开启状态，确认发布后将自动为你禁用。"
 fi

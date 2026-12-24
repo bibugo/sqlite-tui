@@ -1,10 +1,8 @@
 # lazysqlite (`sqlite-tui`)
 
-[English](#english) | [中文说明](#中文说明)
+[中文说明](#中文说明)
 
 ---
-
-## English
 
 A fast, lightweight, **read-only** terminal SQLite browser written in Rust with Ratatui. Built for inspecting, filtering, and querying SQLite databases safely without accidental writes.
 

@@ -125,12 +125,23 @@ echo "准备发布版本: ${TAG}"
 echo "arm64  SHA256: ${ARM64_SHA}"
 echo "x86_64 SHA256: ${X86_64_SHA}"
 echo "------------------------------------------------------------"
+WORKFLOW_STATE=$(gh workflow view release.yml --repo "bibugo/sqlite-tui" --json state --jq .state 2>/dev/null || echo "")
+if [[ "${WORKFLOW_STATE}" == "active" ]]; then
+  echo "⚠️  提醒：检测到云端 GitHub Actions (release.yml) 仍处于开启状态，确认发布后将自动为你禁用。"
+fi
+
 if read -qs "?编译打包完毕，确认推送标签、发布 Release 并更新 Homebrew？[y/N] "; then
   echo "y"
 else
   echo "n"
   echo "已暂停发布（编译产物保留在 ${TMP_DIR}/out）。"
   exit 0
+fi
+
+if [[ "${WORKFLOW_STATE}" == "active" ]]; then
+  echo "==> 正在自动禁用云端自动编译工作流 (release.yml)..."
+  gh workflow disable release.yml --repo "bibugo/sqlite-tui"
+  echo "✅ 云端工作流已禁用。"
 fi
 
 echo "==> 3. 创建并推送版本标签 ${TAG}..."

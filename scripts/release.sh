@@ -146,7 +146,7 @@ fi
 
 echo "==> 3. 创建并推送版本标签 ${TAG}..."
 if [[ "${FORCE_OVERWRITE}" == "true" ]]; then
-  gh release delete "${TAG}" --repo "bibugo/sqlite-tui" --yes >/dev/null 2>&1 || true
+  gh release delete "${TAG}" --repo "bibugo/sqlite-tui" --cleanup-tag --yes >/dev/null 2>&1 || true
   git tag -f "${TAG}"
   git push -f origin "${TAG}"
 else

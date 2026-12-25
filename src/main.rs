@@ -1,4 +1,5 @@
 mod app;
+mod clipboard;
 mod i18n;
 mod sqlite;
 mod theme;

@@ -22,15 +22,12 @@ pub struct Theme {
 
     // 右上角标题
     pub title_muted: Color,
-    pub title_active: Color, // 有排序或过滤时，(o) ORDER / (f) WHERE: 标签亮起的颜色
+    pub title_active: Color, // 有排序或过滤时，ORDER / WHERE: 标签亮起的颜色
     pub title_accent: Color, // 具体的 WHERE 条件值高亮颜色
 
-    // 底部状态栏与消息
-    pub status_bg: Color,
+    // 底部状态栏与消息（无底色前景配色）
     pub status_fg: Color,
-    pub msg_ok_bg: Color,
     pub msg_ok_fg: Color,
-    pub msg_err_bg: Color,
     pub msg_err_fg: Color,
 
     // 输入框与光标
@@ -52,7 +49,7 @@ pub const THEME: Theme = Theme {
 
     list_sel_bg: Color::Blue,
     list_sel_fg: Color::Black,      // 浅蓝底配深色字，清晰易读
-    row_sel_bg: Color::DarkGray,    // 恢复右侧选中行的深灰底条（之前误设为了 Reset）
+    row_sel_bg: Color::DarkGray,    // 右侧选中行的深灰底条
     row_sel_fg: Color::White,
 
     header_fg: Color::Cyan,
@@ -65,12 +62,9 @@ pub const THEME: Theme = Theme {
     title_active: Color::White,
     title_accent: Color::Yellow,
 
-    status_bg: Color::Blue,
-    status_fg: Color::Black,        // 浅蓝状态栏配深色字，清晰易读
-    msg_ok_bg: Color::Green,
-    msg_ok_fg: Color::Black,
-    msg_err_bg: Color::Red,
-    msg_err_fg: Color::White,
+    status_fg: Color::Blue,
+    msg_ok_fg: Color::Green,
+    msg_err_fg: Color::Red,
 
     input_fg: Color::Yellow,
     input_cursor_bg: Color::Yellow,

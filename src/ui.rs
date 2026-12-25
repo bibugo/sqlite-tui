@@ -1,22 +1,20 @@
-use crate::app::{App, Focus, InputMode};
+use crate::app::{App, Focus, InputMode, SidebarTab};
 use crate::i18n::Lang;
 use crate::sqlite::Database;
 use crate::theme::THEME;
 use crossterm::{
-    event::{self, Event, KeyEventKind},
     execute,
     terminal::{self, disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Cell, Clear, List, ListItem, Padding, Paragraph, Row, Table, Wrap},
     Frame, Terminal,
 };
-use std::io::{self, Stdout};
-use std::time::Duration;
+use std::io;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn run(
@@ -35,28 +33,13 @@ pub fn run(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal, &mut app);
+    let res = app.run_loop(&mut terminal);
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
     res?;
-    Ok(())
-}
-
-fn run_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> io::Result<()> {
-    while !app.should_quit {
-        terminal.draw(|frame| render_ui(frame, app))?;
-
-        if event::poll(Duration::from_millis(100))? {
-            match event::read()? {
-                Event::Resize(_, new_height) => app.on_resize(new_height),
-                Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
-                _ => {}
-            }
-        }
-    }
     Ok(())
 }
 
@@ -106,9 +89,8 @@ fn build_cursor_line(text: &str, cursor_pos: usize, is_pristine: bool) -> Line<'
 
 // ==================== 主界面布局与三大区块渲染 ====================
 
-fn render_ui(frame: &mut Frame, app: &mut App) {
-    app.clear_expired_status();
-    let bottom_height = if app.input_mode != InputMode::Normal { 3 } else { 1 };
+pub fn render_ui(frame: &mut Frame, app: &mut App) {
+    let bottom_height = if app.input.mode != InputMode::Normal { 3 } else { 1 };
     let vertical_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(bottom_height)])
@@ -124,49 +106,145 @@ fn render_ui(frame: &mut Frame, app: &mut App) {
     render_bottom_bar(frame, app, vertical_chunks[1]);
 
     // 叠加渲染各类浮窗
-    if app.show_row_detail {
+    if app.show_help {
+        render_help_popup(frame, app);
+    } else if app.show_row_detail {
         render_row_detail_popup(frame, app);
     } else if app.show_col_picker {
         render_col_picker_popup(frame, app);
     } else if app.show_schema {
-        let selected_table = app
-            .table_list_state
-            .selected()
-            .map(|i| app.tables[i].clone())
-            .unwrap_or_default();
+        let selected_table = app.active_object_name().unwrap_or_default().to_string();
         render_schema_popup(frame, app, &selected_table);
     }
 }
 
 fn render_tables_panel(frame: &mut Frame, app: &mut App, area: Rect) {
-    let items: Vec<ListItem> = app
+    let has_aux = app.has_aux_panel();
+    let left_chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(if has_aux {
+            vec![Constraint::Percentage(67), Constraint::Percentage(33)]
+        } else {
+            vec![Constraint::Percentage(100)]
+        })
+        .split(area);
+
+    let t = app.t();
+
+    // 1. 上方 2/3：数据表面板
+    let table_items: Vec<ListItem> = app
         .tables
         .iter()
         .map(|name| ListItem::new(format!(" {}", name)))
         .collect();
 
-    let border_color = if app.focus == Focus::Tables {
+    let tables_border = if app.focus == Focus::Tables {
         THEME.border_active
     } else {
         THEME.border_inactive
     };
 
-    let tables_list = List::new(items)
+    let tables_title_style = if app.focus == Focus::Tables {
+        Style::default()
+            .fg(THEME.border_active)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+            .fg(THEME.title_active)
+            .add_modifier(Modifier::BOLD)
+    };
+
+    let tables_list = List::new(table_items)
         .block(
             Block::default()
-                .title(format!(" {} ({}) ", app.t().tables_title, app.tables.len()))
+                .title(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("{} ({})", t.tables_title, app.tables.len()),
+                        tables_title_style,
+                    ),
+                    Span::raw(" "),
+                ]))
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(border_color)),
+                .border_style(Style::default().fg(tables_border)),
         )
-        .highlight_style(
+        .highlight_style(if app.focus == Focus::Tables {
             Style::default()
                 .bg(THEME.list_sel_bg)
                 .fg(THEME.list_sel_fg)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▶");
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .bg(Color::DarkGray)
+                .fg(Color::White)
+        })
+        .highlight_symbol(if app.focus == Focus::Tables { "▶" } else { "▷" });
 
-    frame.render_stateful_widget(tables_list, area, &mut app.table_list_state);
+    frame.render_stateful_widget(tables_list, left_chunks[0], &mut app.table_list_state);
+
+    // 2. 下方 1/3：视图 / 索引双标签面板（仅在数据库包含视图或索引时显示）
+    if !has_aux {
+        return;
+    }
+    let aux_items: Vec<ListItem> = app
+        .aux_items()
+        .iter()
+        .map(|name| ListItem::new(format!(" {}", name)))
+        .collect();
+
+    let aux_border = if app.focus == Focus::ViewsIndexes {
+        THEME.border_active
+    } else {
+        THEME.border_inactive
+    };
+
+    let make_aux_tab = |tab: SidebarTab, label: &str, count: usize| {
+        let text = format!("{} ({})", label, count);
+        if app.aux_tab == tab {
+            let fg = if app.focus == Focus::ViewsIndexes {
+                THEME.border_active
+            } else {
+                THEME.title_active
+            };
+            Span::styled(text, Style::default().fg(fg).add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled(text, Style::default().fg(THEME.title_muted))
+        }
+    };
+
+    let mut title_spans = vec![Span::raw(" ")];
+    if !app.indexes.is_empty() {
+        title_spans.push(make_aux_tab(SidebarTab::Indexes, t.indexes_title, app.indexes.len()));
+    }
+    if !app.indexes.is_empty() && !app.views.is_empty() {
+        title_spans.push(Span::styled(" | ", Style::default().fg(THEME.title_muted)));
+    }
+    if !app.views.is_empty() {
+        title_spans.push(make_aux_tab(SidebarTab::Views, t.views_title, app.views.len()));
+    }
+    title_spans.push(Span::raw(" "));
+    let aux_title = Line::from(title_spans);
+
+    let aux_list = List::new(aux_items)
+        .block(
+            Block::default()
+                .title(aux_title)
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(aux_border)),
+        )
+        .highlight_style(if app.focus == Focus::ViewsIndexes {
+            Style::default()
+                .bg(THEME.list_sel_bg)
+                .fg(THEME.list_sel_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .bg(Color::DarkGray)
+                .fg(Color::White)
+        })
+        .highlight_symbol(if app.focus == Focus::ViewsIndexes { "▶" } else { "▷" });
+
+    frame.render_stateful_widget(aux_list, left_chunks[1], &mut app.aux_list_state);
 }
 
 fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -176,11 +254,7 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         THEME.border_inactive
     };
 
-    let selected_table_name = app
-        .table_list_state
-        .selected()
-        .map(|i| app.tables[i].as_str())
-        .unwrap_or("");
+    let selected_table_name = app.active_object_name().unwrap_or_default().to_string();
 
     let available_width = area.width.saturating_sub(4);
 
@@ -212,26 +286,32 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             let mut raw_widths: Vec<u16> = Vec::new();
             let mut ideal_widths: Vec<u16> = Vec::new();
 
-            for actual_col_idx in app.col_offset..total_cols {
-                let (raw_idx, col_name) = &active_cols[actual_col_idx];
-                // 先计算该列基于表头与数据内容的真实理想宽度
-                let mut max_w = display_width(col_name);
+            for (raw_idx, col_name) in active_cols.iter().skip(app.col_offset) {
+                let header_w = display_width(col_name);
+                let mut data_max_w: u16 = 0;
                 for row in &app.current_data.rows {
                     if let Some(cell_val) = row.get(*raw_idx) {
                         let first_line = cell_val.lines().next().unwrap_or("");
                         let w = display_width(first_line);
-                        if w > max_w {
-                            max_w = w;
+                        if w > data_max_w {
+                            data_max_w = w;
                         }
                     }
                 }
-                let ideal_w = max_w.clamp(6, 36);
+                // 纯粹适应数据内容宽度（若当前无数据行，则回退参考表头宽度）
+                let base_w = if app.current_data.rows.is_empty() {
+                    header_w
+                } else {
+                    data_max_w
+                };
+                let ideal_w = base_w.clamp(6, 36);
                 let col_w = if app.compact_mode { 6 } else { ideal_w };
                 let needed = if raw_widths.is_empty() { col_w } else { col_w + 1 };
 
                 if !raw_widths.is_empty() && used_width + needed > available_width {
                     let rem = available_width.saturating_sub(used_width + 1);
-                    if rem >= 6 {
+                    // 仅当剩余空间足以容纳至少 10 格（或完整理想宽度）时才放入最后一列，避免右侧出现 6~7 格半残列
+                    if rem >= ideal_w.min(10) {
                         raw_widths.push(rem);
                         ideal_widths.push(ideal_w);
                         used_width += rem + 1;
@@ -252,27 +332,27 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
                     .collect();
                 let total_need: u32 = needs.iter().map(|&n| n as u32).sum();
 
-                if total_need > 0 {
-                    let mut distributed: u16 = 0;
-                    for i in 0..total_cols {
-                        let add = ((extra as u32 * needs[i] as u32) / total_need) as u16;
-                        raw_widths[i] += add;
+                let mut distributed = 0u16;
+                for (i, w) in raw_widths.iter_mut().enumerate() {
+                    if let Some(add) = (extra as u32 * needs[i] as u32).checked_div(total_need) {
+                        let add = add as u16;
+                        *w += add;
                         distributed += add;
                     }
-                    // 将整除剩下的零头余数优先补给需求最大的列
-                    let mut rem = extra.saturating_sub(distributed);
-                    while rem > 0 {
-                        let mut progressed = false;
-                        for i in 0..total_cols {
-                            if rem > 0 && needs[i] > 0 {
-                                raw_widths[i] += 1;
-                                rem -= 1;
-                                progressed = true;
-                            }
+                }
+                // 将整除剩下的零头余数优先补给需求最大的列
+                let mut rem = extra.saturating_sub(distributed);
+                while rem > 0 {
+                    let mut progressed = false;
+                    for i in 0..total_cols {
+                        if rem > 0 && needs[i] > 0 {
+                            raw_widths[i] += 1;
+                            rem -= 1;
+                            progressed = true;
                         }
-                        if !progressed {
-                            break;
-                        }
+                    }
+                    if !progressed {
+                        break;
                     }
                 }
             }
@@ -282,6 +362,31 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             let visible_count = widths.len().max(1);
             if app.selected_col >= app.col_offset + visible_count && app.col_offset < app.selected_col {
                 app.col_offset += 1;
+            } else if app.col_offset > 0 && app.col_offset + visible_count == total_cols {
+                // 已触达最右列，探测前一个列能否完整塞进当前剩余宽度，若能则向左回吸填满屏幕
+                let prev_idx = app.col_offset - 1;
+                let (prev_raw_idx, prev_name) = &active_cols[prev_idx];
+                let mut prev_max_w: u16 = 0;
+                for row in &app.current_data.rows {
+                    if let Some(cell_val) = row.get(*prev_raw_idx) {
+                        let first_line = cell_val.lines().next().unwrap_or("");
+                        let w = display_width(first_line);
+                        if w > prev_max_w {
+                            prev_max_w = w;
+                        }
+                    }
+                }
+                let prev_base_w = if app.current_data.rows.is_empty() {
+                    display_width(prev_name)
+                } else {
+                    prev_max_w
+                };
+                let prev_w = if app.compact_mode { 6 } else { prev_base_w.clamp(6, 36) };
+                if used_width + prev_w < available_width {
+                    app.col_offset -= 1;
+                } else {
+                    break;
+                }
             } else {
                 break;
             }
@@ -324,6 +429,7 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // 3. 渲染数据行（突出显示当前选中行与选中列交叉的活动单元格）
     let selected_row_idx = app.data_table_state.selected();
+    let search_needle = app.search_query.trim().to_ascii_lowercase();
     let rows = app.current_data.rows.iter().enumerate().map(|(row_idx, row_data)| {
         let is_selected_row = app.focus == Focus::Data && selected_row_idx == Some(row_idx);
         let cells = visible_cols.iter().enumerate().map(|(idx, (raw_idx, _))| {
@@ -331,11 +437,20 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             let is_selected_col = app.focus == Focus::Data && actual_col_idx == app.selected_col;
             let val = row_data.get(*raw_idx).map(String::as_str).unwrap_or("");
             let single_line = val.replace('\n', "↵");
+            let is_search_hit = !search_needle.is_empty()
+                && val.to_ascii_lowercase().contains(&search_needle);
 
             if is_selected_row && is_selected_col {
                 Cell::from(single_line).style(
                     Style::default()
                         .fg(THEME.cell_sel_fg)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else if is_search_hit {
+                Cell::from(single_line).style(
+                    Style::default()
+                        .bg(THEME.input_pristine_bg)
+                        .fg(THEME.input_pristine_fg)
                         .add_modifier(Modifier::BOLD),
                 )
             } else if is_selected_row {
@@ -370,16 +485,26 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             all_cols_count,
         )
     } else {
-        let page_str = if t.page_suffix.is_empty() {
-            format!("{} {}/{}", t.page_prefix, app.page + 1, app.total_pages())
+        let total_rows_str = if app.current_data.total_rows_exact {
+            app.current_data.total_rows.to_string()
         } else {
-            format!("{} {}/{} {}", t.page_prefix, app.page + 1, app.total_pages(), t.page_suffix)
+            format!("{}+", app.current_data.total_rows.saturating_sub(1))
+        };
+        let total_pages_str = if app.current_data.total_rows_exact {
+            app.total_pages().to_string()
+        } else {
+            String::from("?")
+        };
+        let page_str = if t.page_suffix.is_empty() {
+            format!("{} {}/{}", t.page_prefix, app.page + 1, total_pages_str)
+        } else {
+            format!("{} {}/{} {}", t.page_prefix, app.page + 1, total_pages_str, t.page_suffix)
         };
         format!(
             " {} | {} {} {} | {} | {} {}/{}",
             selected_table_name,
             t.total_rows_label,
-            app.current_data.total_rows,
+            total_rows_str,
             t.rows_unit,
             page_str,
             t.col_label,
@@ -433,9 +558,9 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     let right_title = Line::from(vec![
-        Span::styled(" (o) ORDER", order_style),
+        Span::styled(" ORDER", order_style),
         Span::styled(" | ", Style::default().fg(THEME.title_muted)),
-        Span::styled("(f/F) WHERE: ", where_label_style),
+        Span::styled("WHERE: ", where_label_style),
         Span::styled(format!("{} ", filter_display), where_val_style),
     ])
     .alignment(Alignment::Right);
@@ -463,13 +588,16 @@ fn render_data_panel(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_bottom_bar(frame: &mut Frame, app: &App, area: Rect) {
-    if app.input_mode != InputMode::Normal {
-        let prompt_title = match app.input_mode {
+    if app.input.mode != InputMode::Normal {
+        let prompt_title = match app.input.mode {
             InputMode::Filter => app.t().prompt_filter,
             InputMode::CustomSql => app.t().prompt_sql,
+            InputMode::Search => app.t().prompt_search,
+            InputMode::JumpPage => app.t().prompt_jump_page,
+            InputMode::Export => app.t().prompt_export,
             InputMode::Normal => "",
         };
-        let cursor_line = build_cursor_line(&app.input_buffer, app.input_cursor, app.input_pristine);
+        let cursor_line = build_cursor_line(&app.input.buffer, app.input.cursor, app.input.pristine);
         let input_box = Paragraph::new(cursor_line).block(
             Block::default()
                 .title(prompt_title)
@@ -477,50 +605,85 @@ fn render_bottom_bar(frame: &mut Frame, app: &App, area: Rect) {
                 .border_style(Style::default().fg(THEME.border_active)),
         );
         frame.render_widget(input_box, area);
-    } else if let Some(msg) = &app.status_message {
-        let (bg_color, fg_color) = if app.status_is_error {
-            (THEME.msg_err_bg, THEME.msg_err_fg)
+        return;
+    }
+
+    // Lazy 系列风格：无底色蓝字状态栏
+    let bar_style = Style::default()
+        .fg(THEME.status_fg)
+        .add_modifier(Modifier::BOLD);
+
+    let right_hint = app.t().hint_global_right;
+    // 无方括号直接显示按键回显，与右侧全局快捷键之间保留 3 个空格间距
+    let echo_text = app
+        .last_key_echo
+        .as_ref()
+        .map(|k| format!("{}   ", k))
+        .unwrap_or_default();
+    let right_w = (display_width(&echo_text) + display_width(right_hint)).min(area.width);
+
+    let bar_chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(0), Constraint::Length(right_w)])
+        .split(area);
+
+    // 左侧区域：若有通知消息则用无底色绿字/红字局部展示；否则展示当前焦点面板快捷键
+    if let Some(msg) = &app.status_message {
+        let msg_fg = if app.status_is_error {
+            THEME.msg_err_fg
         } else {
-            (THEME.msg_ok_bg, THEME.msg_ok_fg)
+            THEME.msg_ok_fg
         };
-        let msg_bar = Paragraph::new(format!(" {} ", msg))
-            .style(Style::default().bg(bg_color).fg(fg_color).add_modifier(Modifier::BOLD));
-        frame.render_widget(msg_bar, area);
+        let msg_bar = Paragraph::new(format!(" {}", msg))
+            .style(Style::default().fg(msg_fg).add_modifier(Modifier::BOLD))
+            .alignment(Alignment::Left);
+        frame.render_widget(msg_bar, bar_chunks[0]);
     } else {
-        let bar_style = Style::default()
-            .bg(THEME.status_bg)
-            .fg(THEME.status_fg)
-            .add_modifier(Modifier::BOLD);
-
-        // 先用底栏背景色铺满整行，保证左右两段中间无缝衔接
-        frame.render_widget(Block::default().style(bar_style), area);
-
-        let left_hint = if app.focus == Focus::Tables {
+        let search_banner;
+        let left_hint = if !app.search_query.is_empty() {
+            search_banner = format!(
+                "{}{}{}",
+                app.t().hint_search_active_prefix,
+                app.search_query.trim(),
+                app.t().hint_search_active_suffix
+            );
+            search_banner.as_str()
+        } else if app.focus == Focus::ViewsIndexes
+            && !app.views.is_empty()
+            && !app.indexes.is_empty()
+        {
+            app.t().hint_aux_left
+        } else if app.focus == Focus::ViewsIndexes {
+            app.t().hint_aux_single_left
+        } else if app.focus == Focus::Tables {
             app.t().hint_tables_left
         } else {
             app.t().hint_data_left
         };
-        let right_hint = app.t().hint_global_right;
-        let right_w = display_width(right_hint).min(area.width);
-
-        let bar_chunks = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(0), Constraint::Length(right_w)])
-            .split(area);
 
         let left_bar = Paragraph::new(left_hint)
             .style(bar_style)
             .alignment(Alignment::Left);
-        let right_bar = Paragraph::new(right_hint)
-            .style(bar_style)
-            .alignment(Alignment::Right);
-
         frame.render_widget(left_bar, bar_chunks[0]);
-        frame.render_widget(right_bar, bar_chunks[1]);
     }
+
+    // 右侧区域始终保持显示：按键指示器 + 全局快捷键
+    let mut right_spans = Vec::new();
+    if !echo_text.is_empty() {
+        right_spans.push(Span::styled(
+            echo_text,
+            Style::default()
+                .fg(THEME.header_fg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    right_spans.push(Span::styled(right_hint, bar_style));
+
+    let right_bar = Paragraph::new(Line::from(right_spans)).alignment(Alignment::Right);
+    frame.render_widget(right_bar, bar_chunks[1]);
 }
 
-// ==================== 浮窗组件（行详情 / 列管理 / 表结构） ====================
+// ==================== 浮窗组件（记录详情 / 选择显示列 / 表结构 / 快捷键帮助） ====================
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     let popup_layout = Layout::default()
@@ -828,5 +991,161 @@ fn render_schema_popup(frame: &mut Frame, app: &mut App, table_name: &str) {
             .style(Style::default().fg(THEME.sql_code_fg))
             .block(Block::default().title(t.schema_sql_title));
         frame.render_widget(sql_para, chunks[1]);
+    }
+}
+
+fn render_help_popup(frame: &mut Frame, app: &mut App) {
+    let t = app.t();
+    let max_desc_w = t
+        .help_items
+        .iter()
+        .map(|(_, _, desc)| display_width(desc))
+        .max()
+        .unwrap_or(36);
+    let max_dot_w = t
+        .help_dot_items
+        .iter()
+        .map(|(cmd, desc)| display_width(cmd) + 2 + display_width(desc))
+        .max()
+        .unwrap_or(40)
+        .max(display_width(t.help_dot_title));
+
+    let ideal_w = (15 + 2 + 13 + 2 + max_desc_w)
+        .max(max_dot_w)
+        .saturating_add(8);
+    let total_w = ideal_w.min(frame.area().width.saturating_sub(2)).max(44);
+
+    let mut area = centered_rect(82, 80, frame.area());
+    area.width = total_w;
+    area.x = frame.area().x + frame.area().width.saturating_sub(total_w) / 2;
+    frame.render_widget(Clear, area);
+
+    let right_title = Line::from(Span::styled(
+        t.help_right_hint,
+        Style::default().fg(THEME.title_muted),
+    ))
+    .alignment(Alignment::Right);
+
+    let outer_block = Block::default()
+        .title(t.help_title)
+        .title(right_title)
+        .borders(Borders::ALL)
+        .padding(Padding::new(3, 3, 1, 0))
+        .border_style(
+            Style::default()
+                .fg(THEME.popup_border)
+                .add_modifier(Modifier::BOLD),
+        );
+
+    let inner_area = outer_block.inner(area);
+    frame.render_widget(outer_block, area);
+
+    let show_filter_bar = app.help_filter_active || !app.help_filter.is_empty();
+    let dot_section_h = (t.help_dot_items.len() + 2) as u16;
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(if show_filter_bar {
+            vec![
+                Constraint::Min(0),
+                Constraint::Length(dot_section_h),
+                Constraint::Length(2),
+            ]
+        } else {
+            vec![Constraint::Min(0), Constraint::Length(dot_section_h)]
+        })
+        .split(inner_area);
+
+    let items = app.filtered_help_items();
+    let visible_h = chunks[0].height as usize;
+    let max_scroll = items.len().saturating_sub(visible_h) as u16;
+    if app.help_scroll > max_scroll {
+        app.help_scroll = max_scroll;
+    }
+
+    let mut last_cat = "";
+    let visible_rows: Vec<Row<'static>> = items
+        .into_iter()
+        .skip(app.help_scroll as usize)
+        .map(|(cat, k, desc)| {
+            let show_cat = if cat != last_cat {
+                last_cat = cat;
+                cat
+            } else {
+                ""
+            };
+            Row::new(vec![
+                Cell::from(show_cat).style(Style::default().fg(THEME.title_muted)),
+                Cell::from(k).style(
+                    Style::default()
+                        .fg(THEME.title_accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Cell::from(desc).style(Style::default().fg(THEME.input_fg)),
+            ])
+            .height(1)
+        })
+        .collect();
+
+    let table = Table::new(
+        visible_rows,
+        [
+            Constraint::Length(15),
+            Constraint::Length(13),
+            Constraint::Min(16),
+        ],
+    )
+    .column_spacing(2);
+
+    frame.render_widget(table, chunks[0]);
+
+    // 底部内置点命令区块
+    let dot_rows: Vec<Row<'static>> = t
+        .help_dot_items
+        .iter()
+        .map(|(cmd, desc)| {
+            Row::new(vec![
+                Cell::from(*cmd).style(
+                    Style::default()
+                        .fg(THEME.title_active)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Cell::from(*desc).style(Style::default().fg(THEME.input_fg)),
+            ])
+            .height(1)
+        })
+        .collect();
+
+    let dot_table = Table::new(dot_rows, [Constraint::Length(22), Constraint::Min(16)])
+        .column_spacing(2)
+        .block(
+            Block::default()
+                .title(Span::styled(
+                    format!(" {} ", t.help_dot_title),
+                    Style::default()
+                        .fg(THEME.field_label_fg)
+                        .add_modifier(Modifier::BOLD),
+                ))
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(THEME.border_inactive)),
+        );
+    frame.render_widget(dot_table, chunks[1]);
+
+    if show_filter_bar {
+        let cursor_mark = if app.help_filter_active { "█" } else { "" };
+        let filter_line = Line::from(vec![
+            Span::styled(
+                format!(" {}{}", t.help_filter_prompt, app.help_filter),
+                Style::default()
+                    .fg(THEME.title_active)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(cursor_mark, Style::default().fg(THEME.input_cursor_bg)),
+        ]);
+        let filter_para = Paragraph::new(filter_line).block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(THEME.border_inactive)),
+        );
+        frame.render_widget(filter_para, chunks[2]);
     }
 }

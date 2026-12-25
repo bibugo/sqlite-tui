@@ -5,6 +5,7 @@ pub struct TableData {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub total_rows: usize,
+    pub total_rows_exact: bool,
 }
 
 pub struct TableSchema {
@@ -67,29 +68,167 @@ fn is_readonly_query(sql: &str) -> bool {
 
 pub struct Database {
     conn: Connection,
+    db_path: std::path::PathBuf,
 }
 
 impl Database {
     pub fn open_readonly(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            db_path: path.to_path_buf(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.db_path
+    }
+
+    /// 供后台线程独立打开只读连接执行精确 COUNT(*) 统计
+    pub fn count_exact_on_path(
+        path: &Path,
+        table_name: &str,
+        where_clause: Option<&str>,
+    ) -> Result<usize> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let filter = where_clause
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" WHERE {}", s))
+            .unwrap_or_default();
+        let sql = format!("SELECT COUNT(*) FROM {}{}", quote_ident(table_name), filter);
+        let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
+    fn get_master_names(&self, obj_type: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = ?1 AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )?;
+        let rows = stmt.query_map([obj_type], |row| row.get::<_, String>(0))?;
+        let mut names = Vec::new();
+        for name in rows {
+            names.push(name?);
+        }
+        Ok(names)
     }
 
     pub fn get_table_names(&self) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )?;
-
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-
-        let mut tables = Vec::new();
-        for name in rows {
-            tables.push(name?);
-        }
-        Ok(tables)
+        self.get_master_names("table")
     }
 
-    /// 支持可选 WHERE 过滤条件与 ORDER BY 排序的分页查询（传入 cached_total 时跳过重复 COUNT(*)）
+    pub fn get_view_names(&self) -> Result<Vec<String>> {
+        self.get_master_names("view")
+    }
+
+    pub fn get_index_names(&self) -> Result<Vec<String>> {
+        self.get_master_names("index")
+    }
+
+    /// 获取索引定义与组成列（构造为 TableData 以便复用右侧数据表展示）
+    pub fn get_index_info_table(&self, index_name: &str) -> Result<TableData> {
+        let (tbl_name, create_sql): (String, String) = self
+            .conn
+            .query_row(
+                "SELECT tbl_name, COALESCE(sql, '-- 自动创建的唯一/主键约束索引 (无显式 CREATE INDEX SQL)') FROM sqlite_master WHERE type='index' AND name = ?1",
+                [index_name],
+
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap_or_else(|_| (String::new(), String::from("-- 未找到索引定义")));
+
+        let pragma_sql = format!("PRAGMA index_info({})", quote_ident(index_name));
+        let mut stmt = self.conn.prepare(&pragma_sql)?;
+        let iter = stmt.query_map([], |row| {
+            let seqno: i64 = row.get(0)?;
+            let cid: i64 = row.get(1)?;
+            let col_name: Option<String> = row.get(2)?;
+            Ok(vec![
+                seqno.to_string(),
+                tbl_name.clone(),
+                col_name.unwrap_or_else(|| String::from("<expr>")),
+                cid.to_string(),
+                create_sql.clone(),
+            ])
+        })?;
+
+        let mut rows = Vec::new();
+        for r in iter {
+            rows.push(r?);
+        }
+        if rows.is_empty() {
+            rows.push(vec![
+                "0".into(),
+                tbl_name,
+                "-".into(),
+                "-".into(),
+                create_sql,
+            ]);
+        }
+        let total = rows.len();
+        Ok(TableData {
+            columns: vec![
+                "seqno".into(),
+                "table".into(),
+                "column".into(),
+                "cid".into(),
+                "create_sql".into(),
+            ],
+            rows,
+            total_rows: total,
+            total_rows_exact: true,
+        })
+    }
+
+    /// 导出当前表/视图在指定 WHERE 与 ORDER BY 下的全量匹配数据（上限 100,000 行）
+    pub fn query_all_for_export(
+        &self,
+        table_name: &str,
+        where_clause: Option<&str>,
+        order_by: Option<(&str, bool)>,
+    ) -> Result<TableData> {
+        let filter = where_clause
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" WHERE {}", s))
+            .unwrap_or_default();
+
+        let order_sql = match order_by {
+            Some((col, is_asc)) => {
+                let dir = if is_asc { "ASC" } else { "DESC" };
+                format!(" ORDER BY {} {}", quote_ident(col), dir)
+            }
+            None => String::new(),
+        };
+
+        let sql = format!(
+            "SELECT * FROM {}{}{} LIMIT 100000",
+            quote_ident(table_name),
+            filter,
+            order_sql
+        );
+        self.execute_select_sql(&sql, None, true)
+    }
+
+    /// 纯 SQL 快速探测行数：上限 10000 条内直接给出精确总数，超出则立即截断转入惰性分页
+    fn probe_row_count(&self, quoted_table: &str, filter: &str) -> Result<Option<usize>> {
+        const PROBE_CAP: usize = 10_000;
+        let probe_sql = format!(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM {}{} LIMIT {})",
+            quoted_table,
+            filter,
+            PROBE_CAP + 1
+        );
+        let count: i64 = self.conn.query_row(&probe_sql, [], |row| row.get(0))?;
+        let count = count.max(0) as usize;
+        if count <= PROBE_CAP {
+            Ok(Some(count))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// 支持可选 WHERE 过滤条件与 ORDER BY 排序的分页查询（超过 10,000 行自动转入惰性分页）
     pub fn query_table_page(
         &self,
         table_name: &str,
@@ -97,7 +236,7 @@ impl Database {
         order_by: Option<(&str, bool)>,
         limit: usize,
         offset: usize,
-        cached_total: Option<usize>,
+        cached_total: Option<(usize, bool)>,
     ) -> Result<TableData> {
         let filter = where_clause
             .map(str::trim)
@@ -114,20 +253,38 @@ impl Database {
         };
 
         let quoted_table = quote_ident(table_name);
-        let total_rows = match cached_total {
-            Some(total) => total,
+        let (known_total, is_exact) = match cached_total {
+            Some((total, true)) => (Some(total), true),
+            Some((known_min, false)) => (Some(known_min), false),
             None => {
-                let count_sql = format!("SELECT COUNT(*) FROM {}{}", quoted_table, filter);
-                let count: i64 = self.conn.query_row(&count_sql, [], |row| row.get(0))?;
-                count.max(0) as usize
+                match self.probe_row_count(&quoted_table, &filter)? {
+                    Some(exact) => (Some(exact), true),
+                    None => (None, false),
+                }
             }
         };
 
+        // 惰性模式下多查 1 条以探测是否还有下一页
+        let fetch_limit = if is_exact { limit } else { limit + 1 };
         let data_sql = format!(
             "SELECT * FROM {}{}{} LIMIT {} OFFSET {}",
-            quoted_table, filter, order_sql, limit, offset
+            quoted_table, filter, order_sql, fetch_limit, offset
         );
-        self.execute_select_sql(&data_sql, Some(total_rows))
+        let mut data = self.execute_select_sql(&data_sql, known_total, is_exact)?;
+
+        if !is_exact {
+            let has_more = data.rows.len() > limit;
+            if has_more {
+                data.rows.truncate(limit);
+            }
+            if !data.rows.is_empty() {
+                let min_seen = offset + data.rows.len() + usize::from(has_more);
+                data.total_rows = data.total_rows.max(min_seen);
+                data.total_rows_exact = !has_more;
+            }
+        }
+
+        Ok(data)
     }
 
     /// 执行用户输入的自定义 SQL 语句（校验只读查询前缀 + 只读数据库连接双重保护）
@@ -135,16 +292,20 @@ impl Database {
         if !is_readonly_query(raw_sql) {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        self.execute_select_sql(raw_sql, None)
+        self.execute_select_sql(raw_sql, None, true)
     }
 
     /// 通用查询执行器，提取动态列与字符串行数据
-    fn execute_select_sql(&self, sql: &str, known_total: Option<usize>) -> Result<TableData> {
+    fn execute_select_sql(
+        &self,
+        sql: &str,
+        known_total: Option<usize>,
+        total_rows_exact: bool,
+    ) -> Result<TableData> {
         let mut stmt = self.conn.prepare(sql)?;
 
         let columns: Vec<String> = stmt
             .column_names()
-            .into_iter()
             .map(|s| s.to_string())
             .collect();
         let col_count = columns.len();
@@ -172,6 +333,7 @@ impl Database {
             columns,
             rows,
             total_rows,
+            total_rows_exact,
         })
     }
 
@@ -179,7 +341,7 @@ impl Database {
         let create_sql: String = self
             .conn
             .query_row(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name = ?1",
+                "SELECT sql FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1",
                 [table_name],
 
                 |row| row.get::<_, Option<String>>(0),

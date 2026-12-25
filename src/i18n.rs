@@ -6,7 +6,6 @@ pub enum Lang {
 
 impl Lang {
     pub fn from_str_opt(s: Option<&str>) -> Self {
-        // 1. 若命令行显式指定了 --lang 参数，优先按参数决定
         if let Some(val) = s {
             return match val.to_ascii_lowercase().as_str() {
                 "zh" | "chinese" => Lang::Zh,
@@ -15,12 +14,10 @@ impl Lang {
             };
         }
 
-        // 2. 未指定时，自动检测系统环境变量 LANG（如 zh_CN.UTF-8 -> 中文，否则 -> 英文）
-        if let Ok(sys_lang) = std::env::var("LANG") {
-            if sys_lang.to_ascii_lowercase().starts_with("zh") {
+        if let Ok(sys_lang) = std::env::var("LANG")
+            && sys_lang.to_ascii_lowercase().starts_with("zh") {
                 return Lang::Zh;
             }
-        }
         Lang::En
     }
 
@@ -41,8 +38,9 @@ impl Lang {
 
 /// 集中管理的界面双语文案表
 pub struct Texts {
-    // 面板与标题
     pub tables_title: &'static str,
+    pub views_title: &'static str,
+    pub indexes_title: &'static str,
     pub custom_sql_tag: &'static str,
     pub compact_tag: &'static str,
     pub total_rows_label: &'static str,
@@ -52,14 +50,19 @@ pub struct Texts {
     pub col_label: &'static str,
     pub hidden_cols_prefix: &'static str,
 
-    // 底部输入框与状态栏
     pub prompt_filter: &'static str,
     pub prompt_sql: &'static str,
+    pub prompt_search: &'static str,
+    pub prompt_jump_page: &'static str,
+    pub prompt_export: &'static str,
     pub hint_tables_left: &'static str,
+    pub hint_aux_single_left: &'static str,
+    pub hint_aux_left: &'static str,
     pub hint_data_left: &'static str,
     pub hint_global_right: &'static str,
+    pub hint_search_active_prefix: &'static str,
+    pub hint_search_active_suffix: &'static str,
 
-    // 状态栏操作反馈消息
     pub msg_sql_ok: &'static str,
     pub msg_sql_err_prefix: &'static str,
     pub msg_query_err_prefix: &'static str,
@@ -71,19 +74,25 @@ pub struct Texts {
     pub msg_clear_order: &'static str,
     pub msg_restore_cols: &'static str,
     pub msg_lang_switched: &'static str,
+    pub msg_copied_cell: &'static str,
+    pub msg_copied_row: &'static str,
+    pub msg_copy_err_prefix: &'static str,
+    pub msg_search_not_found: &'static str,
+    pub msg_export_usage: &'static str,
+    pub msg_export_ok_prefix: &'static str,
+    pub msg_export_err_prefix: &'static str,
+    pub msg_invalid_page: &'static str,
+    pub msg_page_out_of_range: &'static str,
 
-    // 行详情弹窗
     pub detail_title_prefix: &'static str,
     pub detail_title_suffix: &'static str,
     pub detail_right_hint: &'static str,
     pub empty_string_label: &'static str,
 
-    // 列管理弹窗
     pub col_picker_title_prefix: &'static str,
     pub col_picker_title_suffix: &'static str,
     pub col_picker_bottom_hint: &'static str,
 
-    // 表结构弹窗
     pub schema_title_prefix: &'static str,
     pub schema_right_hint: &'static str,
     pub schema_headers: [&'static str; 6],
@@ -92,10 +101,19 @@ pub struct Texts {
     pub schema_pk: &'static str,
     pub schema_info_title: &'static str,
     pub schema_sql_title: &'static str,
+
+    pub help_title: &'static str,
+    pub help_right_hint: &'static str,
+    pub help_filter_prompt: &'static str,
+    pub help_items: &'static [(&'static str, &'static str, &'static str)],
+    pub help_dot_title: &'static str,
+    pub help_dot_items: &'static [(&'static str, &'static str)],
 }
 
 pub const ZH: Texts = Texts {
     tables_title: "数据表",
+    views_title: "视图",
+    indexes_title: "索引",
     custom_sql_tag: "[自定义 SQL]",
     compact_tag: " [紧凑]",
     total_rows_label: "总计",
@@ -106,44 +124,94 @@ pub const ZH: Texts = Texts {
     hidden_cols_prefix: "−",
 
     prompt_filter: " 过滤条件 WHERE (Tab 补全字段, ←/→ 移光标, 留空回车清除, Esc 取消) ",
-    prompt_sql: " 自定义 SQL (Tab 补全字段, ←/→ 移光标, 回车执行, Esc 取消) ",
-    hint_tables_left: " [j/k] 选表 | [Tab/Enter] 进右表 ",
-    hint_data_left: " [j/k/h/l] 移动 | [n/p] 翻页 | [x/C] 隐/选列 | [c] 紧凑 | [Enter] 详情 ",
-    hint_global_right: " [s] 结构 | [:] SQL | [L] EN | [q] 退出 ",
+    prompt_sql: " 自定义 SQL 与命令 (Tab 补全字段, 首按 . 输入点命令, 回车执行, Esc 取消) ",
+    prompt_search: " 页内搜索 / (回车确认, n/N 跳转, Esc 清除) ",
+    prompt_jump_page: " 跳转到指定页码 (输入数字回车, Esc 取消) ",
+    prompt_export: " 导出结果集 (输入 .csv 或 .json 文件路径, 回车确认, Esc 取消) ",
+    hint_tables_left: " j/k/gg/G 选表 | y 复制名 | Enter 进数据面板 | Tab 切面板 ",
+    hint_aux_single_left: " j/k 选择 | y 复制名 | Enter 进数据面板 | Tab 切面板 ",
+    hint_aux_left: " j/k 选择 | ]/[ 切标签 | y 复制名 | Enter 进数据面板 | Tab 切面板 ",
+    hint_data_left: " y/yy 复制 | s 排序 | f/F 过滤 | / 搜索 | ]/[ 翻页 | Enter 记录详情 ",
+    hint_global_right: " S 表结构 | : SQL | ? 帮助 | q 退出 ",
+    hint_search_active_prefix: " 页内搜索: \"",
+    hint_search_active_suffix: "\"  |  n 下一个 | N 上一个 | / 修改 | Esc 清除搜索 ",
 
     msg_sql_ok: "自定义 SQL 执行成功",
     msg_sql_err_prefix: "SQL 错误: ",
     msg_query_err_prefix: "查询错误: ",
     msg_keep_one_col: "至少需要保留一列可见",
     msg_col_hidden_prefix: "已隐藏列 \"",
-    msg_col_hidden_suffix: "\" (按 Shift+C 管理显示列)",
+    msg_col_hidden_suffix: "\" (按 Shift+C 选择显示列)",
     msg_exit_sql: "已退出自定义 SQL 视图",
     msg_clear_where: "已清空 WHERE 过滤条件",
     msg_clear_order: "已清除 ORDER 排序",
     msg_restore_cols: "已恢复所有隐藏列",
     msg_lang_switched: "界面语言已切换为中文",
+    msg_copied_cell: "已复制内容到剪贴板",
+    msg_copied_row: "已复制整条记录 JSON 到剪贴板",
+    msg_copy_err_prefix: "复制失败: ",
+    msg_search_not_found: "当前页未找到匹配内容",
+    msg_export_usage: "文件扩展名必须为 .csv 或 .json (例如: out.csv / out.json)",
+    msg_export_ok_prefix: "已成功导出至: ",
+    msg_export_err_prefix: "导出失败: ",
+    msg_invalid_page: "无效的页码，请输入正整数",
+    msg_page_out_of_range: "页码超出范围，最大页数为: ",
 
-    detail_title_prefix: " 行详情 (第 ",
-    detail_title_suffix: " 行) ",
-    detail_right_hint: " [j/k] 滚动 | [Enter / Esc] 关闭 ",
+    detail_title_prefix: " 记录详情 (第 ",
+    detail_title_suffix: " 条) ",
+    detail_right_hint: " j/k 滚动 | y/yy 复制 | Enter/Esc 关闭 ",
     empty_string_label: "    (空字符串)",
 
-    col_picker_title_prefix: " 显示列 (",
+    col_picker_title_prefix: " 选择显示列 (",
     col_picker_title_suffix: ") ",
-    col_picker_bottom_hint: " [Space] 切换 | [a] 全选 | [Enter / Esc] 关闭 ",
+    col_picker_bottom_hint: " Space 切换 | a 全选 | Enter/Esc 关闭 ",
 
     schema_title_prefix: " 表结构: ",
-    schema_right_hint: " [j/k] 滚动 | [s / Esc] 关闭 ",
+    schema_right_hint: " j/k 滚动 | S/Esc 关闭 ",
     schema_headers: ["CID", "字段名", "类型", "非空", "默认值", "主键"],
     schema_yes: "是",
     schema_no: "否",
     schema_pk: "主键",
     schema_info_title: " 字段详情 (PRAGMA table_info) ",
     schema_sql_title: " 建表语句 (SQL) ",
+
+    help_title: " 快捷键速查 ",
+    help_right_hint: " j/k 滚动 | / 过滤 | ?/Esc 关闭 ",
+    help_filter_prompt: "过滤快捷键: ",
+    help_items: &[
+        ("面板与焦点", "Tab / S-Tab", "在数据表面板、索引/视图面板与数据面板间正/反向循环"),
+        ("面板与焦点", "h / l (左侧)", "在左侧数据表面板、索引与视图标签间闭环切换"),
+        ("面板与焦点", "] / [ (左下)", "在索引/视图面板内切换索引与视图标签"),
+        ("面板与焦点", "Enter", "左侧面板进入数据面板；数据面板打开记录详情弹窗"),
+        ("面板与焦点", "Esc", "数据面板逐级清除搜索/过滤/排序，最终返回来源面板"),
+        ("导航与分页", "h / j / k / l", "数据面板内移动单元格；左侧面板内上下选择条目"),
+        ("导航与分页", "gg / G", "跳至当前页首行 / 末行 (或左侧面板首/末项)"),
+        ("导航与分页", "0 / ^ / $", "跳至当前记录首列 / 末列"),
+        ("导航与分页", "zh / zl", "按视口宽度向左 / 向右快速平移列"),
+        ("导航与分页", "] / [ / gp", "数据面板下一页 / 上一页 / 输入页码直接跳转"),
+        ("搜索与过滤", "/  (n / N)", "数据面板页内关键词高亮搜索 (n 下一个 / N 上一个)"),
+        ("搜索与过滤", "f", "智能 WHERE 条件过滤 (预填当前列 LIKE '%%')"),
+        ("搜索与过滤", "F", "按当前高亮单元格的值一键追加精确 AND 过滤"),
+        ("搜索与过滤", ":", "打开自定义 SQL 与命令框 (Tab 补全字段, ↑/↓ 历史)"),
+        ("数据与复制", "y", "复制当前单元格值 (左侧面板复制表/索引/视图名)"),
+        ("数据与复制", "Y / yy", "将当前高亮记录格式化为 JSON 复制到剪贴板"),
+        ("数据与复制", "s", "按当前列循环切换排序 (默认 -> ASC -> DESC)"),
+        ("数据与复制", "e", "导出当前结果集为 .csv 或 .json 文件"),
+        ("视图与弹窗", "S", "打开当前表/视图的表结构与建表 SQL 弹窗"),
+        ("视图与弹窗", "x / C / c", "隐藏当前列 / 选择显示列弹窗 / 切换紧凑列宽"),
+        ("全局与系统", "? / L / q", "快捷键帮助 / 切换中英界面 / 退出程序"),
+    ],
+    help_dot_title: "内置点命令 (在 : 模式下输入，首按 . 自动清空预填 SQL)",
+    help_dot_items: &[
+        (".export <文件.csv>", "将当前查询/过滤的全部结果导出为 CSV 文件"),
+        (".export <文件.json>", "将当前查询/过滤的全部结果导出为 JSON 数组"),
+    ],
 };
 
 pub const EN: Texts = Texts {
     tables_title: "Tables",
+    views_title: "Views",
+    indexes_title: "Indexes",
     custom_sql_tag: "[Custom SQL]",
     compact_tag: " [Compact]",
     total_rows_label: "Total",
@@ -154,38 +222,86 @@ pub const EN: Texts = Texts {
     hidden_cols_prefix: "−",
 
     prompt_filter: " Filter WHERE (Tab: col, ←/→: cursor, empty+Enter: clear, Esc: cancel) ",
-    prompt_sql: " Custom SQL (Tab: col, ←/→: cursor, Enter: run, Esc: cancel) ",
-    hint_tables_left: " [j/k] Table | [Tab/Enter] Data ",
-    hint_data_left: " [j/k/h/l] Move | [n/p] Page | [x/C] Hide/Cols | [c] Compact | [Enter] Detail ",
-    hint_global_right: " [s] Schema | [:] SQL | [L] 中文 | [q] Quit ",
+    prompt_sql: " Custom SQL & Commands (Tab: col, leading . for dot-cmds, Enter: run, Esc: cancel) ",
+    prompt_search: " Search / (Enter: find, n/N: next/prev, Esc: clear) ",
+    prompt_jump_page: " Go to page (Enter page number, Esc: cancel) ",
+    prompt_export: " Export results (enter .csv or .json filename, Enter: save, Esc: cancel) ",
+    hint_tables_left: " j/k/gg/G Select | y Yank | Enter Data Pane | Tab Pane ",
+    hint_aux_single_left: " j/k Select | y Yank | Enter Data Pane | Tab Pane ",
+    hint_aux_left: " j/k Select | ]/[ Switch | y Yank | Enter Data Pane | Tab Pane ",
+    hint_data_left: " y/yy Yank | s Sort | f/F Filter | / Search | ]/[ Page | Enter Record ",
+    hint_global_right: " S Schema | : SQL | ? Help | q Quit ",
+    hint_search_active_prefix: " Search: \"",
+    hint_search_active_suffix: "\"  |  n Next | N Prev | / Edit | Esc Clear ",
 
     msg_sql_ok: "Custom SQL executed",
     msg_sql_err_prefix: "SQL Error: ",
     msg_query_err_prefix: "Query Error: ",
     msg_keep_one_col: "At least one column must remain visible",
     msg_col_hidden_prefix: "Hidden column \"",
-    msg_col_hidden_suffix: "\" (press Shift+C to manage columns)",
+    msg_col_hidden_suffix: "\" (press Shift+C to select columns)",
     msg_exit_sql: "Exited Custom SQL view",
     msg_clear_where: "Cleared WHERE filter",
     msg_clear_order: "Cleared ORDER BY sort",
     msg_restore_cols: "Restored all hidden columns",
     msg_lang_switched: "Language switched to English",
+    msg_copied_cell: "Copied value to clipboard",
+    msg_copied_row: "Copied record as JSON to clipboard",
+    msg_copy_err_prefix: "Copy failed: ",
+    msg_search_not_found: "Pattern not found on current page",
+    msg_export_usage: "File extension must be .csv or .json (e.g., out.csv / out.json)",
+    msg_export_ok_prefix: "Exported successfully to: ",
+    msg_export_err_prefix: "Export failed: ",
+    msg_invalid_page: "Invalid page number",
+    msg_page_out_of_range: "Page out of range, max page: ",
 
-    detail_title_prefix: " Row Detail (Row ",
+    detail_title_prefix: " Record Detail (Record ",
     detail_title_suffix: ") ",
-    detail_right_hint: " [j/k] Scroll | [Enter / Esc] Close ",
+    detail_right_hint: " j/k Scroll | y/yy Yank | Enter/Esc Close ",
     empty_string_label: "    (empty string)",
 
-    col_picker_title_prefix: " Columns (",
+    col_picker_title_prefix: " Select Columns (",
     col_picker_title_suffix: ") ",
-    col_picker_bottom_hint: " [Space] Toggle | [a] All | [Enter / Esc] Close ",
+    col_picker_bottom_hint: " Space Toggle | a All | Enter/Esc Close ",
 
     schema_title_prefix: " Schema: ",
-    schema_right_hint: " [j/k] Scroll | [s / Esc] Close ",
+    schema_right_hint: " j/k Scroll | S/Esc Close ",
     schema_headers: ["CID", "Name", "Type", "NotNull", "Default", "PK"],
     schema_yes: "YES",
     schema_no: "NO",
     schema_pk: "PK",
     schema_info_title: " Columns (PRAGMA table_info) ",
     schema_sql_title: " Create Statement (SQL) ",
+
+    help_title: " Keybindings Cheatsheet ",
+    help_right_hint: " j/k Scroll | / Filter | ?/Esc Close ",
+    help_filter_prompt: "Filter keys: ",
+    help_items: &[
+        ("Panes & Focus", "Tab / S-Tab", "Cycle focus across Tables, Indexes/Views, and Data panes"),
+        ("Panes & Focus", "h / l (Left)", "Cycle left sidebar across Tables, Indexes, and Views"),
+        ("Panes & Focus", "] / [ (Aux)", "Switch Indexes / Views tab in Indexes/Views pane"),
+        ("Panes & Focus", "Enter", "Enter Data pane from sidebar; open Record Detail in Data pane"),
+        ("Panes & Focus", "Esc", "Step-by-step reset in Data pane, then return to source pane"),
+        ("Navigation", "h / j / k / l", "Move cell cursor in Data pane; select item in sidebar"),
+        ("Navigation", "gg / G", "Jump to top / bottom row (or sidebar item)"),
+        ("Navigation", "0 / ^ / $", "Jump to first / last column"),
+        ("Navigation", "zh / zl", "Scroll viewport left / right by screen width"),
+        ("Navigation", "] / [ / gp", "Next / previous page / jump to page number"),
+        ("Search & Filter", "/  (n / N)", "In-page highlight search in Data pane (n next / N prev)"),
+        ("Search & Filter", "f", "Smart WHERE filter (prefills LIKE '%%')"),
+        ("Search & Filter", "F", "Append exact AND filter from selected cell"),
+        ("Search & Filter", ":", "Open Custom SQL & Commands (Tab col, ↑/↓ history)"),
+        ("Data & Yank", "y", "Yank cell value (or table/index/view name in sidebar)"),
+        ("Data & Yank", "Y / yy", "Yank full selected record as formatted JSON"),
+        ("Data & Yank", "s", "Cycle column sort (None -> ASC -> DESC)"),
+        ("Data & Yank", "e", "Export current result set to .csv or .json"),
+        ("Views & Popups", "S", "Open Table/View Schema & CREATE SQL inspector"),
+        ("Views & Popups", "x / C / c", "Hide column / Select Columns popup / Compact mode"),
+        ("Global & System", "? / L / q", "Keybindings Help / Toggle Language / Quit"),
+    ],
+    help_dot_title: "Built-in Dot Commands (Type in : mode; leading . auto-clears prefill)",
+    help_dot_items: &[
+        (".export <file.csv>", "Export all matching/filtered rows to a CSV file"),
+        (".export <file.json>", "Export all matching/filtered rows to a JSON array"),
+    ],
 };
